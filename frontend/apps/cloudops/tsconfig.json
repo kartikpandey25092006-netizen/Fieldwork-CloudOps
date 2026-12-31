@@ -1,8 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "paths": { "@/*": ["./src/*"] },
-    "tsBuildInfoFile": "../../node_modules/.tmp/cloudops.tsbuildinfo"
-  },
-  "include": ["src"]
-}
