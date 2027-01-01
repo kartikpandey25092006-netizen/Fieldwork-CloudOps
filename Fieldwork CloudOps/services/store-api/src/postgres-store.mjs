@@ -6,6 +6,10 @@ export class PostgresStore {
     this.pool = pool || new Pool({ connectionString, ssl })
   }
 
+  async ready() {
+    await this.pool.query('SELECT 1')
+  }
+
   async listProducts() {
     const result = await this.pool.query(`
       SELECT id, name, category, price_cents, description,
@@ -51,6 +55,7 @@ export class PostgresStore {
   }
 
   async getCustomerProfile(cognitoSub, email) {
+    const profileEmail = email || `${cognitoSub}@cognito.local`
     const result = await this.pool.query(`
       INSERT INTO customer_profiles (cognito_sub, email)
       VALUES ($1, $2)
@@ -58,11 +63,12 @@ export class PostgresStore {
         email = EXCLUDED.email,
         updated_at = NOW()
       RETURNING cognito_sub, email, full_name, phone, created_at, updated_at
-    `, [cognitoSub, email])
+    `, [cognitoSub, profileEmail])
     return this.mapProfile(result.rows[0])
   }
 
   async upsertCustomerProfile(cognitoSub, email, profile) {
+    const profileEmail = email || `${cognitoSub}@cognito.local`
     const result = await this.pool.query(`
       INSERT INTO customer_profiles (cognito_sub, email, full_name, phone)
       VALUES ($1, $2, $3, $4)
@@ -72,7 +78,7 @@ export class PostgresStore {
         phone = EXCLUDED.phone,
         updated_at = NOW()
       RETURNING cognito_sub, email, full_name, phone, created_at, updated_at
-    `, [cognitoSub, email, profile.fullName || null, profile.phone || null])
+    `, [cognitoSub, profileEmail, profile.fullName || null, profile.phone || null])
     return this.mapProfile(result.rows[0])
   }
 
@@ -350,6 +356,100 @@ export class PostgresStore {
         })),
       }
     }
+
+  async listAdminOrders() {
+    const result = await this.pool.query(`
+          SELECT o.id, o.cognito_sub, o.status, o.total_cents,
+                 o.created_at, o.updated_at, cp.email
+          FROM orders o
+          LEFT JOIN customer_profiles cp ON cp.cognito_sub = o.cognito_sub
+          ORDER BY o.created_at DESC
+    `)
+    return result.rows.map((row) => ({
+          id: row.id,
+          cognitoSub: row.cognito_sub,
+          email: row.email || '',
+          status: row.status,
+          totalCents: row.total_cents,
+          createdAt: row.created_at.toISOString(),
+          updatedAt: row.updated_at.toISOString(),
+    }))
+  }
+
+  async getAdminOrder(orderId) {
+    const orderResult = await this.pool.query(`
+          SELECT o.id, o.cognito_sub, o.status, o.total_cents,
+                 o.created_at, o.updated_at, cp.email
+          FROM orders o
+          LEFT JOIN customer_profiles cp ON cp.cognito_sub = o.cognito_sub
+          WHERE o.id=$1
+    `, [orderId])
+        if (!orderResult.rows[0]) return null
+    const itemsResult = await this.pool.query(`
+          SELECT product_id, name, quantity, unit_price_cents, line_total_cents
+          FROM order_items
+          WHERE order_id=$1
+          ORDER BY product_id
+    `, [orderId])
+    const row = orderResult.rows[0]
+    return {
+          id: row.id,
+          cognitoSub: row.cognito_sub,
+          email: row.email || '',
+          status: row.status,
+          totalCents: row.total_cents,
+          createdAt: row.created_at.toISOString(),
+          updatedAt: row.updated_at.toISOString(),
+          items: itemsResult.rows.map((item) => ({
+            productId: item.product_id,
+            name: item.name,
+            quantity: item.quantity,
+            unitPriceCents: item.unit_price_cents,
+            lineTotalCents: item.line_total_cents,
+          })),
+    }
+  }
+
+  async getOrderStatus(orderId) {
+    const result = await this.pool.query('SELECT status FROM orders WHERE id=$1', [orderId])
+    return result.rows[0]?.status || null
+  }
+
+  async updateOrderStatus(orderId, status, adminSub, adminEmail) {
+    const client = await this.pool.connect()
+        try {
+          await client.query('BEGIN')
+          const current = await client.query('SELECT status FROM orders WHERE id=$1 FOR UPDATE', [orderId])
+          if (!current.rows[0]) throw new StoreError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+          const oldStatus = current.rows[0].status
+          const orderResult = await client.query(`
+            UPDATE orders
+            SET status=$2, updated_at=NOW()
+            WHERE id=$1
+            RETURNING id, status, total_cents, created_at, updated_at
+          `, [orderId, status])
+          await client.query(`
+            INSERT INTO order_status_audit (
+              order_id, old_status, new_status, admin_sub, admin_email
+            )
+            VALUES ($1,$2,$3,$4,$5)
+          `, [orderId, oldStatus, status, adminSub, adminEmail])
+          await client.query('COMMIT')
+          const row = orderResult.rows[0]
+          return {
+            id: row.id,
+            status: row.status,
+            totalCents: row.total_cents,
+            createdAt: row.created_at.toISOString(),
+            updatedAt: row.updated_at.toISOString(),
+          }
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => {})
+          throw error
+    } finally {
+      client.release()
+    }
+  }
 
   async createOrder(items, idempotencyKey, cognitoSub) {
     const existing = await this.fetchExistingOrder(idempotencyKey)

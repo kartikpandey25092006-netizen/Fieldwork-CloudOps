@@ -22,6 +22,8 @@ export class TestStore {
       .map(({ stock, active, ...product }) => ({ ...product, inStock: stock > 0 }))
   }
 
+  async ready() {}
+
   async getProduct(id) {
     const product = this.products.get(id)
     if (!product || !product.active) return null
@@ -116,5 +118,21 @@ export class TestStore {
 
   async getOrder() {
     return null
+  }
+
+  async listAdminOrders() {
+    return []
+  }
+
+  async getAdminOrder() {
+    return null
+  }
+
+  async getOrderStatus() {
+    return 'PLACED'
+  }
+
+  async updateOrderStatus(orderId, status) {
+    return { id: orderId, status, totalCents: 6800, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
   }
 }

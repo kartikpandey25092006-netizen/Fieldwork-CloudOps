@@ -36,7 +36,9 @@ export function createCognitoAuthenticator({
 
       return {
         sub: typeof payload.sub === 'string' ? payload.sub : '',
-        email: typeof payload.email === 'string' ? payload.email : '',
+        email: typeof payload.email === 'string' && payload.email
+          ? payload.email
+          : `${payload.sub}@cognito.local`,
         groups,
       }
     } catch (error) {

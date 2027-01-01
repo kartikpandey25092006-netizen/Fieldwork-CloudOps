@@ -143,6 +143,32 @@ function validateCartItem(body) {
   return body.quantity
 }
 
+const ORDER_STATUS_TRANSITIONS = {
+  PLACED: ['PACKED', 'CANCELLED'],
+  PACKED: ['SHIPPED', 'CANCELLED'],
+  SHIPPED: ['DELIVERED', 'CANCELLED'],
+  DELIVERED: ['REFUNDED'],
+  CANCELLED: [],
+  REFUNDED: [],
+}
+
+function requireAdmin(identity) {
+  if (!identity.groups.includes('store-admin')) {
+    throw new StoreError(403, 'ADMIN_ACCESS_REQUIRED', 'Admin access is required.')
+  }
+}
+
+function validateStatus(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some((key) => key !== 'status')) {
+    throw new StoreError(400, 'INVALID_STATUS', 'Status body must contain only status.')
+  }
+  if (typeof body.status !== 'string') {
+    throw new StoreError(400, 'INVALID_STATUS', 'Status must be a string.')
+  }
+  return body.status
+}
+
 export function createStoreApi({ repository, allowedOrigins = [], authenticate, logger = console }) {
   if (!authenticate) throw new Error('authenticate is required.')
   const origins = new Set(allowedOrigins)
@@ -170,6 +196,11 @@ export function createStoreApi({ repository, allowedOrigins = [], authenticate, 
     try {
       if (request.method === 'GET' && url.pathname === '/health') {
         sendJson(response, 200, { status: 'ok' })
+        return
+      }
+      if (request.method === 'GET' && url.pathname === '/ready') {
+        await repository.ready()
+        sendJson(response, 200, { status: 'ready' })
         return
       }
       if (request.method === 'GET' && url.pathname === '/api/products') {
@@ -316,7 +347,7 @@ export function createStoreApi({ repository, allowedOrigins = [], authenticate, 
         requireCustomer(identity)
         if (request.method === 'POST') {
           await repository.addLike(identity.sub, likeMatch[1])
-          sendJson(response, 201)
+          sendJson(response, 201, { liked: true, productId: likeMatch[1] })
           return
         }
         await repository.removeLike(identity.sub, likeMatch[1])
@@ -337,6 +368,45 @@ export function createStoreApi({ repository, allowedOrigins = [], authenticate, 
         requireCustomer(identity)
         const order = await repository.getOrder(identity.sub, orderMatch[1])
         if (!order) throw new StoreError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+        sendJson(response, 200, { order })
+        return
+      }
+      if (url.pathname === '/api/admin/orders') {
+        const identity = await authenticate(request)
+        requireAdmin(identity)
+        if (request.method === 'GET') {
+          sendJson(response, 200, { orders: await repository.listAdminOrders() })
+          return
+        }
+      }
+      const adminOrderMatch = url.pathname.match(/^\/api\/admin\/orders\/([0-9a-f-]{36})$/i)
+      if (adminOrderMatch && request.method === 'GET') {
+        const identity = await authenticate(request)
+        requireAdmin(identity)
+        const order = await repository.getAdminOrder(adminOrderMatch[1])
+        if (!order) throw new StoreError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+        sendJson(response, 200, { order })
+        return
+      }
+      const statusMatch = url.pathname.match(/^\/api\/admin\/orders\/([0-9a-f-]{36})\/status$/i)
+      if (statusMatch && request.method === 'PUT') {
+        const identity = await authenticate(request)
+        requireAdmin(identity)
+        if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+          throw new StoreError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Use application/json.')
+        }
+        const status = validateStatus(await readJson(request))
+        const current = await repository.getOrderStatus(statusMatch[1])
+        if (!current) throw new StoreError(404, 'ORDER_NOT_FOUND', 'Order was not found.')
+        if (!ORDER_STATUS_TRANSITIONS[current]?.includes(status)) {
+          throw new StoreError(409, 'INVALID_STATUS_TRANSITION', `Cannot change ${current} to ${status}.`)
+        }
+        const order = await repository.updateOrderStatus(
+          statusMatch[1],
+          status,
+          identity.sub,
+          identity.email,
+        )
         sendJson(response, 200, { order })
         return
       }
