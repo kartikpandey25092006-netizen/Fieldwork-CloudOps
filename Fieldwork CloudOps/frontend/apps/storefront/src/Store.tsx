@@ -55,6 +55,21 @@ type OrderDetail = OrderSummary & {
   }>
 }
 
+type AdminOrderSummary = OrderSummary & {
+  cognitoSub: string
+  email: string
+}
+
+type AdminOrderDetail = AdminOrderSummary & {
+  items: Array<{
+    productId: string
+    name: string
+    quantity: number
+    unitPriceCents: number
+    lineTotalCents: number
+  }>
+}
+
 const emptyAddress = {
   label: 'Home',
   fullName: '',
@@ -109,7 +124,7 @@ function Store() {
   const [productsError, setProductsError] = useState('')
   const [checkoutPending, setCheckoutPending] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
-  const [accountView, setAccountView] = useState<'profile' | 'addresses' | 'likes' | 'orders'>('profile')
+  const [accountView, setAccountView] = useState<'profile' | 'addresses' | 'likes' | 'orders' | 'admin-orders'>('profile')
   const [profile, setProfile] = useState<CustomerProfile>({ email: '', fullName: '', phone: '' })
   const [addresses, setAddresses] = useState<CustomerAddress[]>([])
   const [profileFullName, setProfileFullName] = useState('')
@@ -121,6 +136,8 @@ function Store() {
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set())
   const [orders, setOrders] = useState<OrderSummary[]>([])
   const [selectedOrder, setSelectedOrder] = useState<OrderDetail | null>(null)
+  const [adminOrders, setAdminOrders] = useState<AdminOrderSummary[]>([])
+  const [selectedAdminOrder, setSelectedAdminOrder] = useState<AdminOrderDetail | null>(null)
   const checkoutKeyRef = useRef('')
   const groups = getGroups(auth.user?.profile)
   const isAdmin = groups.includes('store-admin')
@@ -153,13 +170,16 @@ function Store() {
     if (!auth.isAuthenticated || !isCustomer) return
     setAccountLoading(true)
     try {
-      const [profileBody, addressBody, cartBody, likesBody, ordersBody] = await Promise.all([
-        authenticatedFetch('/api/me/profile'),
+      const profileBody = await authenticatedFetch('/api/me/profile')
+      const [addressBody, cartBody, likesBody, ordersBody] = await Promise.all([
         authenticatedFetch('/api/me/addresses'),
         authenticatedFetch('/api/me/cart'),
         authenticatedFetch('/api/me/likes'),
         authenticatedFetch('/api/me/orders'),
       ])
+      const adminOrdersBody = isAdmin
+        ? await authenticatedFetch('/api/admin/orders')
+        : { orders: [] }
       setProfile(profileBody.profile)
       setProfileFullName(profileBody.profile.fullName || '')
       setProfilePhone(profileBody.profile.phone || '')
@@ -167,6 +187,7 @@ function Store() {
       applyCart(cartBody.cart)
       setLikedIds(new Set(likesBody.products.map((product: Product) => product.id)))
       setOrders(ordersBody.orders)
+      setAdminOrders(adminOrdersBody.orders)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not load account.')
       window.setTimeout(() => setNotice(''), 3500)
@@ -177,10 +198,10 @@ function Store() {
 
   useEffect(() => {
     if (!auth.isAuthenticated || !isCustomer) return
-    Promise.all([
+    authenticatedFetch('/api/me/profile').then(() => Promise.all([
       authenticatedFetch('/api/me/cart'),
       authenticatedFetch('/api/me/likes'),
-    ]).then(([cartBody, likesBody]) => {
+    ])).then(([cartBody, likesBody]) => {
       applyCart(cartBody.cart)
       setLikedIds(new Set(likesBody.products.map((product: Product) => product.id)))
     }).catch(() => {
@@ -313,7 +334,7 @@ function Store() {
           else next.add(productId)
           return next
         })
-        setNotice(liked ? 'Removed from likes.' : 'Added to likes.')
+        setNotice(liked ? 'Removed from wishlist.' : 'Product added to wishlist.')
         window.setTimeout(() => setNotice(''), 2500)
       } catch (error) {
         setNotice(error instanceof Error ? error.message : 'Could not update likes.')
@@ -322,12 +343,43 @@ function Store() {
   }
 
   const openOrder = async (orderId: string) => {
-      try {
-        const body = await authenticatedFetch(`/api/me/orders/${orderId}`)
-        setSelectedOrder(body.order)
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Could not load order.')
-        window.setTimeout(() => setNotice(''), 3500)
+    try {
+      const body = await authenticatedFetch(`/api/me/orders/${orderId}`)
+      setSelectedOrder(body.order)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not load order.')
+      window.setTimeout(() => setNotice(''), 3500)
+    }
+  }
+
+  const openAdminOrder = async (orderId: string) => {
+    try {
+      const body = await authenticatedFetch(`/api/admin/orders/${orderId}`)
+      setSelectedAdminOrder(body.order)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not load admin order.')
+      window.setTimeout(() => setNotice(''), 3500)
+    }
+  }
+
+  const updateAdminStatus = async (orderId: string, status: string) => {
+    try {
+      const body = await authenticatedFetch(`/api/admin/orders/${orderId}/status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      })
+      setAdminOrders((current) => current.map((order) => order.id === orderId
+        ? { ...order, status: body.order.status, updatedAt: body.order.updatedAt }
+        : order))
+      setSelectedAdminOrder((current) => current?.id === orderId
+        ? { ...current, status: body.order.status, updatedAt: body.order.updatedAt }
+        : current)
+      setNotice(`Order changed to ${status}.`)
+      window.setTimeout(() => setNotice(''), 2500)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not update order status.')
+      window.setTimeout(() => setNotice(''), 3500)
     }
   }
 
@@ -519,9 +571,12 @@ function Store() {
           {!productsLoading && !productsError && <div className="store-product-grid">
             {filtered.map((product, index) => <article className="store-product-card" key={product.id}>
               <button className={`store-like-button ${likedIds.has(product.id) ? 'active' : ''}`} onClick={() => void toggleLike(product.id)} aria-label={`${likedIds.has(product.id) ? 'Remove' : 'Add'} ${product.name} ${likedIds.has(product.id) ? 'from' : 'to'} likes`}>♥</button>
-              <button className={`store-product-art art-${product.color}`} onClick={() => { updateQuantity(product.id, 1); setNotice(`${product.name} added to your bag`); window.setTimeout(() => setNotice(''), 2500) }} aria-label={`Add ${product.name} to bag`}>
-                <Badge className="store-product-tag">{product.tag}</Badge><ProductArt color={product.color} index={index} /><span className="store-quick-add"><Plus size={17} /> Quick add</span>
-              </button>
+              <div className={`store-product-art art-${product.color}`}>
+                <Badge className="store-product-tag">{product.tag}</Badge><ProductArt color={product.color} index={index} />
+                <button className="store-quick-add" onClick={() => { updateQuantity(product.id, 1); setNotice(`${product.name} added to your bag`); window.setTimeout(() => setNotice(''), 2500) }} aria-label={`Add ${product.name} to bag`}>
+                  <Plus size={17} /> Quick add
+                </button>
+              </div>
               <div className="store-product-info"><div><h3>{product.name}</h3><span>{product.category}</span></div><strong>{money(product.priceCents)}</strong></div>
               <p className="store-product-description">{product.description}</p>
             </article>)}
@@ -546,10 +601,11 @@ function Store() {
             <button className={accountView === 'addresses' ? 'active' : ''} onClick={() => setAccountView('addresses')}>Addresses</button>
             <button className={accountView === 'likes' ? 'active' : ''} onClick={() => setAccountView('likes')}>Likes</button>
             <button className={accountView === 'orders' ? 'active' : ''} onClick={() => setAccountView('orders')}>Orders</button>
+            {isAdmin && <button className={accountView === 'admin-orders' ? 'active' : ''} onClick={() => setAccountView('admin-orders')}>Admin orders</button>}
           </div>
           {accountLoading && <div className="store-account-empty">Loading account...</div>}
           {!accountLoading && accountView === 'profile' && <div className="store-account-form">
-            <label>Email<input value={profile.email} disabled /></label>
+            <label>Email<input value={accountLabel} disabled /></label>
             <label>Full name<input value={profileFullName} onChange={(event) => setProfileFullName(event.target.value)} /></label>
             <label>Phone<input value={profilePhone} onChange={(event) => setProfilePhone(event.target.value)} /></label>
             <Button variant="brand" onClick={saveProfile}>Save profile</Button>
@@ -587,6 +643,30 @@ function Store() {
               <button onClick={() => setSelectedOrder(null)}>Close details</button>
             </div>}
           </div>}
+            {!accountLoading && accountView === 'admin-orders' && isAdmin && <div className="store-orders">
+              {adminOrders.map((order) => <button className="store-order-row" key={order.id} onClick={() => void openAdminOrder(order.id)}>
+                <span><strong>{order.id.slice(0, 8)}</strong><small>{order.status} · {order.email || 'No email'} · {new Date(order.createdAt).toLocaleDateString()}</small></span>
+                <strong>{money(order.totalCents)}</strong>
+              </button>)}
+              {!adminOrders.length && <div className="store-account-empty">No orders yet.</div>}
+              {selectedAdminOrder && <div className="store-order-detail">
+                <h3>Order {selectedAdminOrder.id.slice(0, 8)}</h3>
+                <p>{selectedAdminOrder.email || 'No email'} · {selectedAdminOrder.status} · {new Date(selectedAdminOrder.createdAt).toLocaleString()}</p>
+                {selectedAdminOrder.items.map((item) => <div key={item.productId}><span>{item.name} × {item.quantity}</span><strong>{money(item.lineTotalCents)}</strong></div>)}
+                <p><strong>Total {money(selectedAdminOrder.totalCents)}</strong></p>
+                <label className="store-status-select">Status
+                  <select value={selectedAdminOrder.status} onChange={(event) => void updateAdminStatus(selectedAdminOrder.id, event.target.value)}>
+                    <option value="PLACED">PLACED</option>
+                    <option value="PACKED">PACKED</option>
+                    <option value="SHIPPED">SHIPPED</option>
+                    <option value="DELIVERED">DELIVERED</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                    <option value="REFUNDED">REFUNDED</option>
+                  </select>
+                </label>
+                <button onClick={() => setSelectedAdminOrder(null)}>Close details</button>
+              </div>}
+            </div>}
           {addressFormOpen && <div className="store-address-form">
             <h3>{editingAddressId ? 'Edit address' : 'Add address'}</h3>
             {([
