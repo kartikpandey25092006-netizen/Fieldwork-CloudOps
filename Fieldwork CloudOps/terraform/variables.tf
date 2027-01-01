@@ -49,3 +49,44 @@ variable "discord_webhook_url" {
   type        = string
   default     = ""
 }
+
+variable "store_api_instance_type" {
+  description = "EC2 instance type for Store API Auto Scaling."
+  type        = string
+  default     = "t3.micro"
+}
+
+variable "store_api_desired_capacity" {
+  description = "Desired Store API Auto Scaling capacity."
+  type        = number
+  default     = 0
+}
+
+variable "store_api_min_size" {
+  description = "Minimum Store API Auto Scaling capacity."
+  type        = number
+  default     = 0
+}
+
+variable "store_api_max_size" {
+  description = "Maximum Store API Auto Scaling capacity."
+  type        = number
+  default     = 4
+}
+
+variable "store_api_certificate_arn" {
+  description = "Optional ACM certificate ARN for HTTPS ALB listener."
+  type        = string
+  default     = ""
+}
+
+variable "store_db_snapshot_identifier" {
+  description = "RDS snapshot identifier used to restore the private fieldwork-store-db."
+  type        = string
+}
+
+variable "legacy_ec2_private_ip" {
+  description = "Private IP of the existing EC2 instance used for local SSM tunnel access."
+  type        = string
+  default     = "172.31.43.14"
+}

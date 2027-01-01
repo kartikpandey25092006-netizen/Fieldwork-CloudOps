@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euxo pipefail
+
+dnf update -y
+dnf install -y nodejs npm unzip jq python3
+
+mkdir -p /opt/fieldwork-store-api
+aws s3 cp --region ${aws_region} s3://${artifact_bucket}/${artifact_key} /tmp/store-api.zip
+unzip -o /tmp/store-api.zip -d /opt/fieldwork-store-api
+cd /opt/fieldwork-store-api
+npm ci --omit=dev
+
+cat > /opt/fieldwork-store-api/start.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+
+SECRET_JSON=$(aws secretsmanager get-secret-value --region ${aws_region} --secret-id ${db_secret_id} --query SecretString --output text)
+DB_USER=$(echo "$SECRET_JSON" | jq -r '.username')
+DB_PASSWORD=$(echo "$SECRET_JSON" | jq -r '.password')
+DB_PASSWORD_ENCODED=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$DB_PASSWORD")
+export DATABASE_URL="postgresql://$DB_USER:$DB_PASSWORD_ENCODED@${db_endpoint}:5432/${db_name}"
+exec /usr/bin/node src/server.mjs
+EOF
+chmod +x /opt/fieldwork-store-api/start.sh
+
+cat > /etc/systemd/system/fieldwork-store-api.service <<EOF
+[Unit]
+Description=Fieldwork Store API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/fieldwork-store-api
+Environment=PORT=3100
+Environment=COGNITO_AUTHORITY=${cognito_authority}
+Environment=COGNITO_CLIENT_ID=${cognito_client_id}
+Environment=STOREFRONT_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+ExecStart=/opt/fieldwork-store-api/start.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable fieldwork-store-api
+systemctl start fieldwork-store-api

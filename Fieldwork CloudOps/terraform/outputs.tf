@@ -125,4 +125,25 @@ output "cloudfront_distribution_id" {
   value       = aws_cloudfront_distribution.frontend.id
 }
 
+# ── Phase A Store API ─────────────────────────────────────────────────────
+output "store_api_alb_dns" {
+  description = "Public ALB DNS name for the Store API"
+  value       = aws_lb.store_api.dns_name
+}
+
+output "store_api_asg_name" {
+  description = "Store API Auto Scaling Group name"
+  value       = aws_autoscaling_group.store_api.name
+}
+
+output "store_db_endpoint" {
+  description = "PostgreSQL RDS endpoint"
+  value       = aws_db_instance.store_private.address
+}
+
+output "store_db_secret_arn" {
+  description = "Secrets Manager ARN for Store API database credentials"
+  value       = aws_secretsmanager_secret.store_db.arn
+}
+
 

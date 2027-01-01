@@ -59,6 +59,21 @@ data "aws_subnets" "default" {
   }
 }
 
+data "aws_subnets" "public" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+  filter {
+    name   = "map-public-ip-on-launch"
+    values = ["true"]
+  }
+  filter {
+    name   = "availability-zone"
+    values = ["us-east-1a", "us-east-1b"]
+  }
+}
+
 # ── Random suffix for globally-unique S3 bucket name ──────────────────────
 
 resource "random_id" "bucket_suffix" {
